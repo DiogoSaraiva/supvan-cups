@@ -81,6 +81,34 @@ fn slug(name: &str) -> String {
     }
 }
 
+/// Printers behind the TCP bridges in `SUPVAN_TCP`. A bridge can't be
+/// scanned for, but it can be asked: the printer's name over RD_DEV_NAME is
+/// the same serial it advertises over Bluetooth, which picks the model. An
+/// unreachable bridge is still listed, as the default family.
+async fn tcp_bridge_devices() -> Vec<DiscoveredDevice> {
+    let mut out = Vec::new();
+    for addr in crate::device::tcp_bridges() {
+        let mut name = None;
+        if let Some(dev) = crate::device::open_tcp(&addr).await
+            && let Some(p) = dev.printer().await
+        {
+            name = p.read_device_name().await.ok().flatten();
+        }
+        let model = name
+            .as_deref()
+            .and_then(models::bt_model_for_name)
+            .unwrap_or("T50 Series");
+        let uri = format!("{}{addr}", crate::device::TCP_SCHEME);
+        log::info!("discover: emitting {uri} (TCP bridge, name={name:?})");
+        out.push(DiscoveredDevice {
+            info: format!("Supvan {model} via {addr}"),
+            uri,
+            device_id: format!("MFG:Supvan;MDL:{model};CMD:SUPVAN;"),
+        });
+    }
+    out
+}
+
 #[async_trait::async_trait]
 impl DeviceBackend for SupvanDeviceBackend {
     async fn list(&self) -> Vec<DiscoveredDevice> {
@@ -181,6 +209,7 @@ impl DeviceBackend for SupvanDeviceBackend {
                 device_id,
             });
         }
+        out.extend(tcp_bridge_devices().await);
         out
     }
 

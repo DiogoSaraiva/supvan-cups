@@ -45,6 +45,11 @@ fn ble_target(target: &str) -> Option<&str> {
         .or_else(|| target.strip_prefix("ble:"))
 }
 
+/// Strip the `tcp://` scheme from a target string (`tcp://host:port`).
+fn tcp_target(target: &str) -> Option<&str> {
+    target.strip_prefix("tcp://")
+}
+
 /// High-level printer interface over a pluggable transport.
 pub struct Printer {
     transport: Box<dyn Transport>,
@@ -69,6 +74,13 @@ impl Printer {
         Ok(Self::new(Box::new(crate::spp_pipe::SppCodec::new(sock))))
     }
 
+    /// Open a printer behind a TCP bridge (`host:port`) that relays its
+    /// Classic SPP byte stream unchanged.
+    pub fn open_tcp(addr: &str) -> Result<Self> {
+        let sock = crate::rfcomm::RfcommSocket::connect_tcp(addr)?;
+        Ok(Self::new(Box::new(crate::spp_pipe::SppCodec::new(sock))))
+    }
+
     /// Open a BLE GATT printer by address (E11/E12-class hardware). Async
     /// because the `bluer` GATT client is natively async. Requires the `ble`
     /// feature.
@@ -81,10 +93,14 @@ impl Printer {
     /// Open a printer from a target string:
     /// - `/dev/hidrawN` — USB HID
     /// - `ble://AA:BB:CC:DD:EE:FF` — BLE GATT (needs the `ble` feature)
+    /// - `tcp://host:port` — a TCP bridge relaying the Classic SPP stream
     /// - anything else — a Classic Bluetooth RFCOMM address
     pub async fn open_target(target: &str) -> Result<Self> {
         if target.starts_with("/dev/hidraw") {
             return Self::open_usb(target);
+        }
+        if let Some(addr) = tcp_target(target) {
+            return Self::open_tcp(addr);
         }
         if let Some(addr) = ble_target(target) {
             #[cfg(feature = "ble")]
@@ -439,5 +455,13 @@ mod tests {
         // A bare address stays a Classic Bluetooth target.
         assert_eq!(ble_target("A4:93:40:AF:B0:B5"), None);
         assert_eq!(ble_target("/dev/hidraw0"), None);
+    }
+
+    #[test]
+    fn tcp_targets_are_recognised_by_scheme() {
+        assert_eq!(tcp_target("tcp://10.0.0.5:5155"), Some("10.0.0.5:5155"));
+        assert_eq!(tcp_target("tcp://bridge.lan:5155"), Some("bridge.lan:5155"));
+        assert_eq!(tcp_target("A4:93:40:AF:B0:B5"), None);
+        assert_eq!(tcp_target("ble://A4:93:40:AF:B0:B5"), None);
     }
 }

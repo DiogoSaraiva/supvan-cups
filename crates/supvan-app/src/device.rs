@@ -1,10 +1,14 @@
-//! Device open helpers for `supvan://` and `mock://` URIs.
+//! Device open helpers for `supvan://`, `supvan-tcp://` and `mock://` URIs.
 //!
 //! `supvan://<name>` is the unified scheme — discovery cross-correlates USB,
 //! Bluetooth and BLE candidates by the printer's self-reported name and
 //! registers a per-name transport map via [`register_supvan`]. At open time
 //! [`open_uri`] resolves the name to USB (preferred when present), then
 //! Bluetooth, then BLE.
+//!
+//! `supvan-tcp://host:port` is a printer behind a TCP bridge that relays its
+//! Classic SPP byte stream (e.g. an ESP32 next to the printer). Bridges can't
+//! be discovered; they are listed in `SUPVAN_TCP` (see [`tcp_bridges`]).
 //!
 //! Wireless connections are cached per address: reopening reuses the link
 //! instead of redialing the printer, which would beep on every connect. Each
@@ -21,11 +25,29 @@ use crate::battery_provider;
 use crate::printer_device::{KsDevice, SharedPrinter};
 
 pub const SUPVAN_SCHEME: &str = "supvan://";
+pub const TCP_SCHEME: &str = "supvan-tcp://";
 pub const MOCK_SCHEME: &str = "mock://";
 
 /// Whether this app serves `uri`.
 pub fn is_ours(uri: &str) -> bool {
-    uri.starts_with(SUPVAN_SCHEME) || uri.starts_with(MOCK_SCHEME)
+    uri.starts_with(SUPVAN_SCHEME) || uri.starts_with(TCP_SCHEME) || uri.starts_with(MOCK_SCHEME)
+}
+
+/// TCP bridges from `SUPVAN_TCP`: `host:port` entries separated by commas or
+/// whitespace.
+pub fn tcp_bridges() -> Vec<String> {
+    std::env::var("SUPVAN_TCP")
+        .map(|v| parse_tcp_bridges(&v))
+        .unwrap_or_default()
+}
+
+fn parse_tcp_bridges(value: &str) -> Vec<String> {
+    value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(|s| s.trim_start_matches("tcp://"))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Open connections, keyed by address. The map lock is held only briefly;
@@ -33,6 +55,7 @@ pub fn is_ours(uri: &str) -> bool {
 type ConnCache = LazyLock<Mutex<HashMap<String, SharedPrinter>>>;
 
 static BT_CONNS: ConnCache = LazyLock::new(Default::default);
+static TCP_CONNS: ConnCache = LazyLock::new(Default::default);
 #[cfg(feature = "ble")]
 static BLE_CONNS: ConnCache = LazyLock::new(Default::default);
 
@@ -107,6 +130,27 @@ async fn open_bt(addr: &str) -> Option<KsDevice> {
     Some(KsDevice::real(printer))
 }
 
+/// A printer behind a TCP bridge, by `host:port`. Cached like Bluetooth: the
+/// bridge dials the printer when a client connects, which beeps.
+pub async fn open_tcp(addr: &str) -> Option<KsDevice> {
+    let printer = cached_or_dial(&TCP_CONNS, addr, async || {
+        let target = addr.to_string();
+        match tokio::task::spawn_blocking(move || Printer::open_tcp(&target)).await {
+            Ok(Ok(p)) => Some(p),
+            Ok(Err(e)) => {
+                open_failed(addr, format!("TCP connect to {addr} failed: {e}"));
+                None
+            }
+            Err(e) => {
+                open_failed(addr, format!("TCP connect task for {addr} failed: {e}"));
+                None
+            }
+        }
+    })
+    .await?;
+    Some(KsDevice::real(printer))
+}
+
 /// A BLE printer by address.
 #[cfg(feature = "ble")]
 async fn open_ble(addr: &str) -> Option<KsDevice> {
@@ -141,6 +185,8 @@ fn open_usb(path: &str) -> Option<KsDevice> {
 pub async fn open_uri(uri: &str) -> Option<KsDevice> {
     if let Some(slug) = uri.strip_prefix(SUPVAN_SCHEME) {
         open_supvan(slug).await
+    } else if let Some(addr) = uri.strip_prefix(TCP_SCHEME) {
+        open_tcp(addr).await
     } else if uri.starts_with(MOCK_SCHEME) {
         open_mock()
     } else {
@@ -221,4 +267,24 @@ async fn open_supvan(slug: &str) -> Option<KsDevice> {
     }
     log::debug!("open_supvan: no transport reachable for {slug}");
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_bridge_list_parsing() {
+        assert_eq!(
+            parse_tcp_bridges("10.0.0.5:5155, tcp://bridge.lan:5155\nlabel:1"),
+            ["10.0.0.5:5155", "bridge.lan:5155", "label:1"]
+        );
+        assert!(parse_tcp_bridges(" , ").is_empty());
+    }
+
+    #[test]
+    fn tcp_uris_are_ours() {
+        assert!(is_ours("supvan-tcp://10.0.0.5:5155"));
+        assert!(!is_ours("socket://10.0.0.5:9100"));
+    }
 }

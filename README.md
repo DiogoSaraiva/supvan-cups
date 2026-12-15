@@ -50,7 +50,10 @@ mock://  ───┘    (mock://ID)        │  └─ image/jpeg ─► run_jp
 
 - **Discovery** unifies a printer's USB (hidraw) and Bluetooth (RFCOMM)
   interfaces into a single `supvan://<id>` device; `SUPVAN_MOCK=1` substitutes a
-  synthetic `mock://` device.
+  synthetic `mock://` device. A printer behind a TCP bridge (a device next to
+  it that relays its Bluetooth SPP byte stream, e.g. an ESP32) can't be
+  scanned for: list the bridges in `SUPVAN_TCP` and each one becomes a
+  `supvan-tcp://host:port` device.
 - The **IPP server** (from `ipp-printer-app`) receives jobs; the `print_job`
   callback branches on `document-format` → `run_jpeg_job` (JPEG: decode →
   contain-fit onto the loaded label → dither) or `run_cups_raster_job`
@@ -104,13 +107,14 @@ make run                          # cargo run -p supvan-app (add SUPVAN_MOCK=1 f
 ## CLI tool
 
 `supvan-cli` talks to a printer directly (bypassing CUPS) for diagnostics. Pass
-a Bluetooth address or a `/dev/hidrawN` path:
+a Bluetooth address, a `/dev/hidrawN` path or a `tcp://host:port` bridge:
 
 ```sh
 supvan-cli discover                          # scan for Supvan Bluetooth devices
 supvan-cli probe AA:BB:CC:DD:EE:FF           # device/status/material/version
 supvan-cli material /dev/hidraw7             # loaded label + RFID + remaining
 supvan-cli test-print /dev/hidraw7 --density 4
+supvan-cli probe tcp://192.168.1.50:5155     # through a TCP-to-SPP bridge
 ```
 
 ## Testing
@@ -141,6 +145,7 @@ surface without a physical fault, layer on `SUPVAN_MOCK_FAIL=media-empty`
 |----------|-------------|
 | `SUPVAN_HOST` | Bind address (default `0.0.0.0`) |
 | `SUPVAN_PORT` | IPP/HTTP port (default `8631`) |
+| `SUPVAN_TCP` | TCP bridges to serve, `host:port` separated by commas |
 | `SUPVAN_MODELS` | Override path to `models.toml` (else the embedded copy) |
 | `SUPVAN_MOCK` | `1` runs a synthetic printer (no hardware) |
 | `SUPVAN_DUMP_DIR` | Directory for debug page dumps |

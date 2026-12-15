@@ -1,4 +1,4 @@
-//! Raw Bluetooth RFCOMM socket using libc.
+//! Raw Bluetooth RFCOMM socket using libc (also used for TCP bridges).
 //!
 //! Port of the Android app's `BluetoothUtils.ConnectedThread`: drain stale
 //! input before every write, pace writes, poll for the reply.
@@ -65,6 +65,27 @@ impl RfcommSocket {
             return Err(Error::Io(std::io::Error::last_os_error()));
         }
 
+        sock.set_timeout(libc::SO_RCVTIMEO, IO_TIMEOUT)?;
+        sock.set_timeout(libc::SO_SNDTIMEO, IO_TIMEOUT)?;
+        Ok(sock)
+    }
+
+    /// Connect to a TCP bridge that relays the printer's SPP byte stream
+    /// unchanged (e.g. an ESP32 Bluetooth-to-TCP bridge), by `host:port`.
+    /// The framing, pacing and reply polling are the same as on RFCOMM: this
+    /// type only needs a stream socket.
+    pub(crate) fn connect_tcp(addr: &str) -> Result<Self> {
+        use std::net::{TcpStream, ToSocketAddrs};
+        let sa = addr
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| Error::InvalidParam(format!("cannot resolve TCP address: {addr}")))?;
+        let stream = TcpStream::connect_timeout(&sa, IO_TIMEOUT)?;
+        // Command frames are 16 bytes: send them now, not when Nagle decides.
+        stream.set_nodelay(true)?;
+        let sock = Self {
+            fd: OwnedFd::from(stream),
+        };
         sock.set_timeout(libc::SO_RCVTIMEO, IO_TIMEOUT)?;
         sock.set_timeout(libc::SO_SNDTIMEO, IO_TIMEOUT)?;
         Ok(sock)
