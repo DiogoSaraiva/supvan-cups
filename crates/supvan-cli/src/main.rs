@@ -196,6 +196,8 @@ impl Command {
 async fn connect(target: &str) -> Result<Printer, Box<dyn Error>> {
     if target.starts_with("/dev/hidraw") {
         eprintln!("Opening USB HID {target}...");
+    } else if target.starts_with("tcp://") {
+        eprintln!("Connecting to {target} (TCP bridge)...");
     } else if target.starts_with("ble:") {
         eprintln!("Connecting to {target} (BLE GATT)...");
     } else {
