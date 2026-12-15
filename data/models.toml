@@ -111,6 +111,11 @@ name = "T50M Pro"
 family = "supvan_t50"
 
 [[models]]
+pid = "207f"
+name = "T50M Pro"
+family = "supvan_t50"
+
+[[models]]
 pid = "2074"
 name = "T50M Plus"
 family = "supvan_t50"
