@@ -1,0 +1,54 @@
+# Fork only (not for upstream): on a tag lxc-v<number> (lxc-v1, lxc-v2...), builds the
+# printer app and the CLI on Debian 13 trixie, the same glibc as the homelab print
+# server (an LXC on Debian 13), and attaches them to a GitHub release of that tag:
+# supvan-printer-app, supvan-cli, BUILDINFO (commit, rustc, glibc, ldd) and SHA256SUMS.
+# The LXC downloads them from the release and checks SHA256SUMS.
+name: LXC release
+
+on:
+  push:
+    tags: ['lxc-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and test on Debian 13
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e TAG="$GITHUB_REF_NAME" -e COMMIT="$GITHUB_SHA" \
+            rust:1-trixie bash -euc '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends pkg-config libdbus-1-dev >/dev/null
+              cargo test --release --locked --workspace
+              cargo build --release --locked -p supvan-app -p supvan-cli
+              mkdir out
+              cp target/release/supvan-printer-app target/release/supvan-cli out/
+              cd out
+              strip supvan-printer-app supvan-cli
+              { echo "tag=$TAG"
+                echo "commit=$COMMIT"
+                echo "debian=$(cat /etc/debian_version)"
+                echo "glibc=$(ldd --version | head -1)"
+                echo "rustc=$(rustc --version)"
+                echo "runtime libraries (ldd supvan-printer-app):"
+                ldd supvan-printer-app | sed "s/^/  /"
+              } > BUILDINFO
+              if ldd supvan-printer-app supvan-cli | grep -q "not found"; then echo "unresolved library"; exit 1; fi
+              sha256sum supvan-printer-app supvan-cli BUILDINFO > SHA256SUMS
+              cat BUILDINFO SHA256SUMS
+            '
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            out/supvan-printer-app out/supvan-cli out/BUILDINFO out/SHA256SUMS \
+            --title "$GITHUB_REF_NAME (Debian 13 build for the homelab print server)" \
+            --notes-file out/BUILDINFO
